@@ -284,7 +284,8 @@ if(!DB){ DB = {
   ],
   docs:[],
   banque:[],
-  seq:100
+  seq:100,
+  demo:true
 };}
 DB.docs=DB.docs||[]; DB.banque=DB.banque||[]; DB.packLahrach=DB.packLahrach||false; DB.noConfirm=DB.noConfirm||{};
 if(DB.societe){ try{ Object.assign(SOCIETE, DB.societe); }catch(e){} }
@@ -296,7 +297,7 @@ DB.ots.forEach(o=>{if(!o.docs)o.docs=[]; if(!o.etat)o.etat="Non démarré";});
 DB.chauffeurs.forEach(c=>{ if(!c.vehiculeIds) c.vehiculeIds=c.vehiculeId?[c.vehiculeId]:[]; });
 DB.vehicules.forEach(v=>{ v.type=(v.type==="remorque")?"remorque":"tracteur"; });
 DB.gps=DB.gps||{url:"",key:"",refresh:60,auto:false,positions:{}}; DB.gps.positions=DB.gps.positions||{}; DB.gps.fond=DB.gps.fond||"esri"; DB.gps.tileUrl=DB.gps.tileUrl||""; DB.gps.tileKey=DB.gps.tileKey||""; DB.gps.geoProv=DB.gps.geoProv||"bigdata"; DB.gps.autoGeo=DB.gps.autoGeo||false; DB.gps.routage=DB.gps.routage||"osrm"; DB.gps.orsKey=DB.gps.orsKey||"";
-function save(){ DB.maj = Date.now(); localStorage.setItem("gestionpro_v1", JSON.stringify(DB)); cloudPlanifier(); }
+function save(){ DB.demo = false; DB.maj = Date.now(); localStorage.setItem("gestionpro_v1", JSON.stringify(DB)); cloudPlanifier(); }
 function nid(){ DB.seq++; return "x"+DB.seq; }
 
 /* =================== Utilitaires =================== */
@@ -866,7 +867,10 @@ async function cloudSync(manuel){
       const d = await r.json();
       const majDist = d && d.maj ? Number(d.maj) : 0;
       const majLoc = Number(DB.maj) || 0;
-      if(d && majDist > majLoc){
+      const localDemo = !!DB.demo, distantDemo = !!(d && d.demo);
+      /* Un appareil dont la base démo n'a jamais été modifiée ne peut pas écraser
+         des données réelles du cloud, et adopte toujours la version du cloud. */
+      if(d && majDist > 0 && ((majDist > majLoc && !(distantDemo && !localDemo)) || localDemo)){
         DB = d; DB.maj = majDist;
         localStorage.setItem("gestionpro_v1", JSON.stringify(DB));
         c.lastSync = new Date().toISOString(); cloudSetCfg(c); CLOUD_ERR = null;
