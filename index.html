@@ -296,7 +296,7 @@ DB.ots.forEach(o=>{if(!o.docs)o.docs=[]; if(!o.etat)o.etat="Non démarré";});
 DB.chauffeurs.forEach(c=>{ if(!c.vehiculeIds) c.vehiculeIds=c.vehiculeId?[c.vehiculeId]:[]; });
 DB.vehicules.forEach(v=>{ v.type=(v.type==="remorque")?"remorque":"tracteur"; });
 DB.gps=DB.gps||{url:"",key:"",refresh:60,auto:false,positions:{}}; DB.gps.positions=DB.gps.positions||{}; DB.gps.fond=DB.gps.fond||"esri"; DB.gps.tileUrl=DB.gps.tileUrl||""; DB.gps.tileKey=DB.gps.tileKey||""; DB.gps.geoProv=DB.gps.geoProv||"bigdata"; DB.gps.autoGeo=DB.gps.autoGeo||false; DB.gps.routage=DB.gps.routage||"osrm"; DB.gps.orsKey=DB.gps.orsKey||"";
-function save(){ localStorage.setItem("gestionpro_v1", JSON.stringify(DB)); }
+function save(){ DB.maj = Date.now(); localStorage.setItem("gestionpro_v1", JSON.stringify(DB)); cloudPlanifier(); }
 function nid(){ DB.seq++; return "x"+DB.seq; }
 
 /* =================== Utilitaires =================== */
@@ -783,6 +783,163 @@ function sauvegardeCard(){
       <label class="btn-o" style="cursor:pointer;margin:0" title="Choisir un fichier gestionpro-sauvegarde-...json téléchargé précédemment">📥 Restaurer une sauvegarde<input type="file" accept=".json,application/json" style="display:none" onchange="importSauvegarde(this)"></label>
     </div>
     <p class="note">La sauvegarde contient toutes vos données (clients, OT, factures, dépenses, flotte, chauffeurs, paie, visa, GPS) et tous les fichiers joints (CMR, documents OCR, photos, scans). Pour changer d'appareil : ouvrez gestionpro.html sur le nouvel appareil puis restaurez la sauvegarde. Faites une sauvegarde chaque semaine et gardez-en une copie sur Google Drive, WhatsApp ou une clé USB.</p>
+  </div></div>`;
+}
+
+/* =================== ☁️ Sauvegarde cloud automatique (Firebase) =================== */
+const GP_CLOUD_KEY = "gp_cloud";
+function cloudCfg(){ try{ return JSON.parse(localStorage.getItem(GP_CLOUD_KEY)||"null")||null; }catch(e){ return null; } }
+function cloudSetCfg(c){ if(c) localStorage.setItem(GP_CLOUD_KEY, JSON.stringify(c)); else localStorage.removeItem(GP_CLOUD_KEY); }
+let CLOUD_TK = null, CLOUD_TMR = null, CLOUD_ERR = null;
+
+function statutCloudHTML(){
+  const c = cloudCfg();
+  if(!c || !c.actif) return "";
+  const d = c.lastSync ? new Date(c.lastSync) : null;
+  if(CLOUD_ERR) return `<span class="badge b-red">⚠ Erreur de synchronisation : ${esc(CLOUD_ERR)}</span>`;
+  if(d) return `<span class="badge b-green">✅ Dernière sauvegarde cloud : ${d.toLocaleString("fr-FR")}</span>`;
+  return `<span class="badge b-amber">⏳ Pas encore synchronisé</span>`;
+}
+function majStatutCloud(){ const st = $("#cl-statut"); if(st) st.innerHTML = statutCloudHTML(); }
+
+async function cloudToken(force){
+  const c = cloudCfg(); if(!c) return null;
+  const t = Date.now();
+  if(!force && CLOUD_TK && CLOUD_TK.exp > t + 60000) return CLOUD_TK.tk;
+  const r = await fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + encodeURIComponent(c.apiKey), {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: c.email, password: c.mdp, returnSecureToken: true })
+  });
+  const d = await r.json();
+  if(!r.ok || !d.idToken) throw new Error((d && d.error && d.error.message) || "connexion Firebase refusée");
+  CLOUD_TK = { tk: d.idToken, exp: t + (Number(d.expiresIn) || 3600) * 1000 };
+  return d.idToken;
+}
+
+function cloudPlanifier(){
+  const c = cloudCfg(); if(!c || !c.actif) return;
+  if(typeof navigator !== "undefined" && navigator.onLine === false) return;
+  if(CLOUD_TMR) clearTimeout(CLOUD_TMR);
+  CLOUD_TMR = setTimeout(()=>{ CLOUD_TMR = null; cloudPush(false).then(ok=>{ if(!ok && !CLOUD_TMR){ CLOUD_TMR = setTimeout(()=>{ CLOUD_TMR = null; cloudPush(false); }, 30000); } }); }, 4000);
+}
+
+async function cloudPush(manuel){
+  const c = cloudCfg(); if(!c || !c.actif) return false;
+  if(typeof navigator !== "undefined" && navigator.onLine === false){
+    if(manuel) alert("Vous êtes hors ligne : la sauvegarde cloud reprendra automatiquement au retour d'Internet.");
+    return false;
+  }
+  let derniere = null;
+  for(let essai = 0; essai < 2; essai++){
+    try{
+      const tk = await cloudToken(essai > 0);
+      const url = c.dbUrl.replace(/\/+$/, "") + "/gestionpro/data.json?auth=" + encodeURIComponent(tk);
+      DB.maj = Date.now();
+      const r = await fetch(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(DB) });
+      if(r.status === 401 || r.status === 403){ derniere = "accès refusé (code " + r.status + ") : vérifiez les règles de la base et l'utilisateur"; continue; }
+      if(!r.ok) throw new Error("envoi impossible (code " + r.status + ")");
+      c.lastSync = new Date().toISOString();
+      cloudSetCfg(c); CLOUD_ERR = null; majStatutCloud();
+      if(manuel) alert("☁️ Données envoyées : la sauvegarde cloud est à jour.");
+      return true;
+    }catch(e){ derniere = e.message || String(e); if(essai > 0) break; }
+  }
+  CLOUD_ERR = derniere || "erreur inconnue"; majStatutCloud();
+  if(manuel) alert("⚠ Échec de la sauvegarde cloud : " + CLOUD_ERR + ". Vérifiez la connexion Internet et les identifiants Firebase. Une nouvelle tentative aura lieu automatiquement.");
+  return false;
+}
+
+async function cloudSync(manuel){
+  const c = cloudCfg(); if(!c || !c.actif) return false;
+  if(typeof navigator !== "undefined" && navigator.onLine === false){
+    if(manuel) alert("Vous êtes hors ligne : reconnectez-vous à Internet puis relancez la synchronisation.");
+    return false;
+  }
+  let derniere = null;
+  for(let essai = 0; essai < 2; essai++){
+    try{
+      const tk = await cloudToken(essai > 0);
+      const url = c.dbUrl.replace(/\/+$/, "") + "/gestionpro/data.json?auth=" + encodeURIComponent(tk);
+      const r = await fetch(url);
+      if(r.status === 401 || r.status === 403){ derniere = "accès refusé (code " + r.status + ")"; continue; }
+      if(!r.ok) throw new Error("lecture impossible (code " + r.status + ")");
+      const d = await r.json();
+      const majDist = d && d.maj ? Number(d.maj) : 0;
+      const majLoc = Number(DB.maj) || 0;
+      if(d && majDist > majLoc){
+        DB = d; DB.maj = majDist;
+        localStorage.setItem("gestionpro_v1", JSON.stringify(DB));
+        c.lastSync = new Date().toISOString(); cloudSetCfg(c); CLOUD_ERR = null;
+        majStatutCloud();
+        if(manuel) alert("☁️ Données récupérées depuis le cloud : cette version était plus récente que celle de l'appareil.");
+        render();
+        return true;
+      }
+      return await cloudPush(manuel);
+    }catch(e){ derniere = e.message || String(e); if(essai > 0) break; }
+  }
+  CLOUD_ERR = derniere || "erreur inconnue"; majStatutCloud();
+  if(manuel) alert("⚠ Synchronisation impossible : " + CLOUD_ERR);
+  return false;
+}
+async function cloudSyncManuel(){ await cloudSync(true); }
+async function cloudAuDemarrage(){
+  const c = cloudCfg(); if(!c || !c.actif) return;
+  try{ await cloudSync(false); }catch(e){}
+}
+
+async function cloudActiver(){
+  const v = id => ((($("#"+id)||{}).value)||"").trim();
+  const apiKey = v("cl-api"), dbUrl = v("cl-url"), email = v("cl-email"), mdp = v("cl-mdp");
+  if(!dbUrl || !apiKey || !email || !mdp){ alert("Renseignez l'URL de la base, la clé API, l'e-mail et le mot de passe du compte Firebase."); return; }
+  if(!/^https:\/\/[a-z0-9.-]+\.(firebasedatabase\.app|firebaseio\.com)\/?$/i.test(dbUrl)){ alert("L'URL de la base doit ressembler à https://votre-projet-default-rtdb.europe-west1.firebasedatabase.app (sans rien après)."); return; }
+  cloudSetCfg({ actif: true, apiKey: apiKey, dbUrl: dbUrl.replace(/\/+$/, ""), email: email, mdp: mdp, lastSync: null });
+  CLOUD_TK = null; CLOUD_ERR = null;
+  alert("Connexion à votre base Firebase en cours : la version la plus récente sera conservée...");
+  await cloudSync(true);
+  render();
+}
+
+function cloudDesactiver(){
+  cloudSetCfg(null); CLOUD_TK = null;
+  if(CLOUD_TMR){ clearTimeout(CLOUD_TMR); CLOUD_TMR = null; }
+  alert("Sauvegarde cloud désactivée : les données restent enregistrées uniquement sur cet appareil.");
+  render();
+}
+
+function cloudCard(){
+  const c = cloudCfg();
+  const actif = !!(c && c.actif);
+  return `<div class="card"><div class="head">☁️ Sauvegarde cloud automatique (Firebase)</div><div class="body">
+    ${actif?`
+      <p style="margin:0 0 10px">${statutCloudHTML()}</p>
+      <div class="info-box" style="background:#f0fdf4">Vos données sont <b>enregistrées automatiquement sur votre base Firebase</b> quelques secondes après chaque modification. Pour retrouver les données sur un autre appareil : ouvrez l'application, allez dans Paramètres, activez le cloud avec <b>les mêmes identifiants</b> : la version la plus récente sera récupérée automatiquement.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <button class="btn" onclick="cloudSyncManuel()">🔄 Synchroniser maintenant</button>
+        <button class="btn-o d" onclick="cloudDesactiver()">Désactiver (rester uniquement local)</button>
+      </div>
+      <p class="note">Compte : ${esc(c.email)} · Base : ${esc(c.dbUrl)}</p>
+      <div id="cl-statut"></div>
+    `:`
+      <div class="info-box" style="background:#f8fafc"><b>Pourquoi activer le cloud ?</b> Sans lui, les données restent dans le navigateur de chaque appareil. Avec lui, chaque coordonnée ajoutée (client, OT, facture, dépense, chauffeur...) est <b>envoyée automatiquement sur le site distant</b> et retrouvée depuis n'importe quel appareil.</div>
+      <p style="margin:12px 0 6px;font-weight:600;font-size:13px">📝 Créer votre base gratuite (une seule fois, environ 5 minutes)</p>
+      <ol style="margin:0 0 0 18px;line-height:1.7;font-size:12.5px">
+        <li>Ouvrez <b>console.firebase.google.com</b> et créez un projet (ex : gestionpro-gpti).</li>
+        <li>Menu <b>Realtime Database</b> → Créer une base → région Europe → démarrer en <b>mode verrouillé</b>.</li>
+        <li>Onglet <b>Règles</b> : collez <b>{"rules":{"gestionpro":{".read":"auth != null",".write":"auth != null"}}}</b> puis Publier.</li>
+        <li>Menu <b>Authentication</b> → Commencer → activez la méthode <b>E-mail/Mot de passe</b> → <b>Ajouter un utilisateur</b> (ex : cloud@gpti.ma + un mot de passe).</li>
+        <li>Relevez l'<b>URL de la base</b> (en haut de Realtime Database) et la <b>clé API Web</b> (Paramètres du projet → Général → section « Vos applications » ou champ « Clé Web API »).</li>
+      </ol>
+      <div class="form-grid" style="margin-top:12px">
+        ${formField("URL de la base",`<input id="cl-url" placeholder="https://projet-default-rtdb.europe-west1.firebasedatabase.app">`)}
+        ${formField("Clé API Web",`<input id="cl-api" placeholder="AIzaSy...">`)}
+        ${formField("E-mail du compte Firebase",`<input id="cl-email" type="email" placeholder="cloud@gpti.ma">`)}
+        ${formField("Mot de passe Firebase",`<input id="cl-mdp" type="password" autocomplete="off">`)}
+      </div>
+      <div id="cl-statut"></div>
+      <button class="btn" style="margin-top:10px" onclick="cloudActiver()">☁️ Activer la sauvegarde cloud</button>
+      <p class="note">Les identifiants restent uniquement sur cet appareil (jamais dans le fichier de l'application). Hors ligne, l'application continue de fonctionner et la sauvegarde reprend automatiquement au retour du réseau.</p>
+    `}
   </div></div>`;
 }
 
@@ -3038,6 +3195,7 @@ function viewParams(){
       <button class="btn" style="margin-top:10px" onclick="saveCse()">💾 Enregistrer le moteur Google</button>
       <p class="note">Sans ID, la recherche utilise le mode compatibilité : une fenêtre intégrée que Google peut parfois refuser d'afficher (le bouton ↗ Onglet prend alors le relais). Avec l'ID officiel, Google affiche lui-même ses résultats dans l'application grâce au moteur « Programmable Search », conçu par Google pour l'intégration : aucun blocage possible. Les itinéraires Google Maps restent intégrés dans tous les cas.</p>
     </div></div>
+    ${cloudCard()}
     ${sauvegardeCard()}
     <div class="card"><div class="head">Modules de l'application</div><div class="body">
       ${[["Transport de marchandises",true],["Comptabilité générale (journal, grand livre, balance)",false],["Facturation & devis multi-métiers",false],["Stock & inventaire",false],["Paie & RH",false]]
@@ -4875,6 +5033,7 @@ function render(){
   if(ROUTE==="gps"){ setTimeout(()=>{ try{ initCarteGps(); demarrerAutoGps(); }catch(e){} },60); }
 }
 render();
+try{ cloudAuDemarrage(); }catch(e){}
 </script>
 </body>
 </html>
