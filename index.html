@@ -1711,6 +1711,10 @@ function camModalErr(msg){
   if(z) z.innerHTML = `<div class="info-box" style="background:#fef2f2;margin-top:10px"><b style="color:#dc2626">📷 ${esc(msg)}</b><br><small>Si la caméra intégrée ne démarre pas (autorisation refusée ou connexion non sécurisée), le bouton « 📁 Choisir un fichier » ouvre directement l'appareil photo du téléphone.</small></div>`;
 }
 
+/* Photos de la partie chauffeurs : conservées même si la qualité est insuffisante */
+const CH_INPUTS_PHOTO = ["mp-photo","mp-cin-f","mp-permis-f","mp-visa-f","ch-doc-f","dch-photo"];
+function estPhotoChauffeur(id){ return CH_INPUTS_PHOTO.indexOf(id) >= 0; }
+
 function prendrePhoto(inputId){
   CAM_INPUT = inputId; CAM_FICHIER = null;
   const input = $("#"+inputId); if(!input) return;
@@ -1724,7 +1728,7 @@ function prendrePhoto(inputId){
       <button class="btn-o" onclick="stopCamera();closeModal()">Annuler</button>
     </div>
     <div id="cam-err"></div>
-    <div class="info-box" style="background:#eff6ff;margin-top:10px">Cadrez le document entier, à plat, avec un bon éclairage. La photo est vérifiée automatiquement (netteté, éclairage, lisibilité) : une photo floue ou sombre est refusée.</div>
+    <div class="info-box" style="background:#eff6ff;margin-top:10px">Cadrez le document entier, à plat, avec un bon éclairage. La photo est vérifiée automatiquement (netteté, éclairage, lisibilité) : ${estPhotoChauffeur(inputId) ? "en section chauffeur, une photo de qualité insuffisante est <b>conservée quand même</b>, avec un avertissement." : "une photo floue ou sombre est refusée."}</div>
   </div>`;
   (async()=>{
     try{
@@ -1757,13 +1761,15 @@ async function capturerPhoto(){
   }catch(e){ camModalErr((e && e.message) || "Capture impossible"); return; }
   stopCamera();
   const ver = await verifierPhoto(CAM_FICHIER, CAM_INPUT==="mp-photo" ? {ocr:false} : {});
+  const garder = estPhotoChauffeur(CAM_INPUT);
   $("#modal-host").innerHTML = `<div class="overlay"><div class="veil" onclick="closeModal()"></div><div class="modal" style="max-width:560px">
     <h3>📷 Vérifiez la photo<button class="x" onclick="closeModal()">✕</button></h3>
     <img src="${dataUrl}" alt="Photo capturée" style="width:100%;border-radius:12px;border:1px solid #e2e8f0;background:#f8fafc">
     ${ver.ok ? `<div class="info-box" style="background:#ecfdf5;border-left:4px solid #059669">✅ ${esc(ver.motif)} : la photo est exploitable.</div>`
+      : garder ? `<div class="info-box" style="background:#fffbeb;border-left:4px solid #d97706"><b style="color:#b45309">⚠️ Photo de qualité insuffisante : ${esc(ver.motif)}.</b><br><small>Elle sera <b>conservée quand même</b>. Pensez à la reprendre plus tard si le document doit être relu.</small></div>`
       : `<div class="info-box" style="background:#fef2f2;border-left:4px solid #dc2626"><b style="color:#dc2626">❌ Photo refusée : ${esc(ver.motif)}.</b><br><small>Reprenez-la : tenez l'appareil stable, cadrez le document en entier avec un bon éclairage.</small></div>`}
     <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin-top:12px">
-      ${ver.ok ? `<button class="btn" onclick="validerPhotoCapture()">✅ Utiliser cette photo</button>` : ""}
+      ${ver.ok ? `<button class="btn" onclick="validerPhotoCapture()">✅ Utiliser cette photo</button>` : (garder ? `<button class="btn" onclick="validerPhotoCapture()">⚠️ Utiliser quand même</button>` : "")}
       <button class="btn-o" onclick="reprendrePhoto()">↺ Reprendre</button>
     </div>
   </div>`;
@@ -2009,7 +2015,7 @@ function editMonProfil(){
       ${formField("Mon tracteur",`<select id="mp-tract"><option value="">-</option>${tracteurs().map(v=>`<option value="${v.id}"${c.monTract===v.id?" selected":""}>🚛 ${esc(v.immat)}</option>`).join("")}</select>`)}
       ${formField("Ma remorque",`<select id="mp-rem"><option value="">-</option>${remorques().map(v=>`<option value="${v.id}"${c.monRem===v.id?" selected":""}>🚚 ${esc(v.immat)}</option>`).join("")}</select>`)}
     </div>
-    <div class="info-box" style="background:#eff6ff;margin-top:10px">📷 Chaque photo est vérifiée automatiquement (netteté, éclairage, lisibilité du texte). Une photo de mauvaise qualité est refusée : elle doit être reprise.</div>
+    <div class="info-box" style="background:#eff6ff;margin-top:10px">📷 Chaque photo est vérifiée automatiquement (netteté, éclairage, lisibilité du texte). En section chauffeur, une photo de qualité insuffisante est <b>conservée quand même</b>, avec un avertissement : reprenez-la quand vous pourrez pour une meilleure lisibilité.</div>
     <div style="margin-top:14px;display:flex;gap:8px">
       <button class="btn-o" onclick="closeModal()">Annuler</button>
       <button class="btn" onclick="saveMonProfil()">💾 Enregistrer</button>
@@ -2026,7 +2032,7 @@ async function saveMonProfil(){
     const fPhoto = zoneFiles($("#mp-photo"))[0] || null;
     if(fPhoto){
       const ver = await verifierPhoto(fPhoto, {ocr:false});
-      if(!ver.ok) return alert("Ma photo a été refusée : "+ver.motif+".");
+      if(!ver.ok) alert("⚠️ Ma photo : "+ver.motif+". Elle est conservée quand même : reprenez-la plus tard si nécessaire.");
       const du = await fichierVersDataURL(fPhoto);
       pr.photo = await reduireImage(du, 300, 0.8);
     }
@@ -2040,7 +2046,7 @@ async function saveMonProfil(){
       if(CAPTURES["mp-"+k+"-f"]) delete CAPTURES["mp-"+k+"-f"];
       for(const f of flist){
         const ver = await verifierPhoto(f);
-        if(!ver.ok) return alert("La photo du document "+LBL_PAPIER_CH[k]+" a été refusée : "+ver.motif+".");
+        if(!ver.ok) alert("⚠️ Photo du document "+LBL_PAPIER_CH[k]+" : "+ver.motif+". Elle est conservée quand même : reprenez-la plus tard pour une meilleure lisibilité.");
       }
       if(flist.length){
         pr[k].scans = [];
@@ -2092,7 +2098,7 @@ function voyageCh(id){
       ${formField("Photo du document (recto-verso ou PDF)",`<input id="ch-doc-f" type="file" accept="image/*,.pdf,application/pdf" multiple capture="environment" onchange="addDocCh('${o.id}',this)">`)}
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><button type="button" class="btn-o btn-sm" onclick="prendrePhoto('ch-doc-f')">📷 Photo en direct (caméra)</button><span id="zb-ch-doc-f" style="font-size:11.5px"></span></div>
     </div>
-    <div class="info-box" style="background:#eff6ff;margin-top:10px">📷 La photo est vérifiée automatiquement : netteté, éclairage et lisibilité du texte. Une photo floue ou sombre est refusée.</div>
+    <div class="info-box" style="background:#eff6ff;margin-top:10px">📷 La photo est vérifiée automatiquement : netteté, éclairage et lisibilité du texte. Une photo de qualité insuffisante est <b>conservée quand même</b>, avec un avertissement.</div>
   </div>`;
 }
 
@@ -2103,10 +2109,12 @@ async function addDocCh(id,input){
   const o = DB.ots.find(x=>x.id===id); if(!o || !zoneFiles(input).length) return;
   const type = (($("#voy-type-ch")||{}).value) || "cmr";
   const liste = zoneFiles(input);
+  let averti = null;
   for(const f of liste){
     const ver = await verifierPhoto(f);
-    if(!ver.ok){ alert("Photo refusée : "+ver.motif+". Reprenez le document avec un meilleur éclairage et une mise au point nette."); input.value=""; return; }
+    if(!ver.ok && !averti) averti = ver.motif;
   }
+  if(averti) alert("⚠️ Photo de qualité insuffisante ("+averti+"). Elle est conservée quand même : reprenez le document plus tard si nécessaire.");
   for(const f of liste){
     const did = nid();
     try{ await idbPut("voy-"+did, f); }catch(e){}
@@ -2181,7 +2189,7 @@ async function addDepCh(){
   const flist = zoneFiles(inp);
   for(const f of flist){
     const ver = await verifierPhoto(f);
-    if(!ver.ok) return alert("Photo du justificatif refusée : "+ver.motif+". Reprenez-la : elle doit être nette et lisible.");
+    if(!ver.ok) alert("⚠️ Photo du justificatif : "+ver.motif+". Elle est conservée quand même : pensez à la reprendre plus tard pour qu'elle soit lisible.");
   }
   const dep = {
     id: nid(),
