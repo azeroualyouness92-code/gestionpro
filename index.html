@@ -947,6 +947,196 @@ function cloudCard(){
   </div></div>`;
 }
 
+/* =================== 💬 Chat en direct gérant ↔ chauffeurs =================== */
+const GP_CHAT_LU_KEY = "gp_chat_lu";
+let CHAT = { ouvert:false, conv:null, msgs:{} };
+let CHAT_TMR = null, CHAT_STYLE = false;
+
+function chatMoi(){
+  if(typeof CH_SESSION !== "undefined" && CH_SESSION){ const c = (typeof chCourant === "function" && chCourant()) || null; return { role:"ch", id:CH_SESSION, nom:(c && c.nom) || "Chauffeur" }; }
+  if(typeof CONNECTE !== "undefined" && CONNECTE) return { role:"g", id:"g", nom:"Gérant" };
+  return null;
+}
+function chatLu(){ try{ return JSON.parse(localStorage.getItem(GP_CHAT_LU_KEY) || "{}") || {}; }catch(e){ return {}; } }
+function chatSetLu(o){ try{ localStorage.setItem(GP_CHAT_LU_KEY, JSON.stringify(o)); }catch(e){} }
+function chatMesConvs(){
+  const moi = chatMoi(); if(!moi) return [];
+  if(moi.role === "ch") return ["ch:" + moi.id];
+  return (DB.chauffeurs || []).map(c => "ch:" + c.id);
+}
+function chatMsgsConv(conv){
+  const t = [];
+  for(const k in CHAT.msgs){ const m = CHAT.msgs[k]; if(m && m.conv === conv) t.push(m); }
+  t.sort((a,b) => a.ts - b.ts);
+  return t;
+}
+function chatNonLus(){
+  const moi = chatMoi(); if(!moi) return 0;
+  const convs = chatMesConvs(), lu = chatLu();
+  let n = 0;
+  for(const k in CHAT.msgs){
+    const m = CHAT.msgs[k];
+    if(m && m.de !== moi.id && m.ts > ((lu[m.conv]) || 0) && convs.indexOf(m.conv) >= 0) n++;
+  }
+  return n;
+}
+function chatStyle(){
+  if(CHAT_STYLE) return; CHAT_STYLE = true;
+  try{
+    const st = document.createElement("style");
+    st.textContent = "#chat-host{font-family:inherit}"
+      + "#chat-btn{position:fixed;bottom:18px;right:18px;z-index:9000;width:56px;height:56px;border-radius:50%;background:#0ea5e9;color:#fff;border:none;cursor:pointer;font-size:26px;box-shadow:0 6px 18px rgba(2,132,199,.45);display:flex;align-items:center;justify-content:center}"
+      + "#chat-btn b{position:absolute;top:-4px;right:-4px;background:#dc2626;color:#fff;border-radius:10px;font-size:11.5px;min-width:20px;padding:2px 5px;border:2px solid #fff}"
+      + "#chat-host .chat-pan{position:fixed;bottom:86px;right:18px;z-index:9001;width:min(400px,calc(100vw - 24px));height:min(560px,76vh);background:#fff;border-radius:14px;box-shadow:0 12px 40px rgba(15,23,42,.28);display:flex;flex-direction:column;overflow:hidden;border:1px solid #e2e8f0}"
+      + "#chat-host .chat-tete{background:#0f172a;color:#fff;padding:10px 12px;display:flex;align-items:center;gap:8px}"
+      + "#chat-host .chat-tete .t{flex:1;font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
+      + "#chat-host .chat-tete button{background:#1e293b;border:none;color:#e2e8f0;border-radius:8px;cursor:pointer;padding:4px 8px;font-size:13px}"
+      + "#chat-host .chat-msgs{flex:1;overflow-y:auto;padding:12px;background:#f1f5f9;display:flex;flex-direction:column;gap:8px}"
+      + "#chat-host .bule{max-width:82%;padding:8px 11px;border-radius:12px;font-size:13px;line-height:1.45;white-space:pre-wrap;word-wrap:break-word}"
+      + "#chat-host .bule.moi{align-self:flex-end;background:#0ea5e9;color:#fff;border-bottom-right-radius:4px}"
+      + "#chat-host .bule.autre{align-self:flex-start;background:#fff;border:1px solid #e2e8f0;border-bottom-left-radius:4px}"
+      + "#chat-host .bule small{display:block;font-size:10.5px;opacity:.75;margin-top:3px}"
+      + "#chat-host .chat-env{display:flex;gap:8px;padding:10px;border-top:1px solid #e2e8f0;background:#fff}"
+      + "#chat-host .chat-env input{flex:1;border:1px solid #cbd5e1;border-radius:10px;padding:9px 12px;font-size:13.5px}"
+      + "#chat-host .chat-env button{background:#0ea5e9;color:#fff;border:none;border-radius:10px;padding:0 14px;cursor:pointer;font-size:15px}"
+      + "#chat-host .chat-ligne{display:flex;align-items:center;gap:10px;padding:11px 12px;border-bottom:1px solid #f1f5f9;cursor:pointer}"
+      + "#chat-host .chat-ligne:hover{background:#f8fafc}"
+      + "#chat-host .chat-ligne .ava{width:40px;height:40px;border-radius:50%;background:#e0f2fe;display:flex;align-items:center;justify-content:center;font-size:20px;flex:none}"
+      + "#chat-host .chat-pan .liste{flex:1;overflow-y:auto}"
+      + "@media print{#chat-host{display:none!important}}";
+    (document.head || document.body).appendChild(st);
+  }catch(e){}
+}
+function chatHostEl(){
+  let h = null;
+  try{ h = document.getElementById("chat-host"); }catch(e){}
+  if(!h){ h = document.createElement("div"); h.id = "chat-host"; document.body.appendChild(h); }
+  return h;
+}
+function chatHeure(ts){ try{ return new Date(ts).toLocaleTimeString("fr-FR", {hour:"2-digit", minute:"2-digit"}); }catch(e){ return ""; } }
+
+function chatRendu(){
+  chatStyle();
+  const moi = chatMoi(); const h = chatHostEl();
+  if(!moi){ h.innerHTML = ""; return; }
+  const convActive = CHAT.conv || (moi.role === "ch" ? "ch:" + moi.id : null);
+  if(convActive){ const lu = chatLu(); lu[convActive] = Date.now(); chatSetLu(lu); }
+  const n = chatNonLus();
+  let pan = "";
+  if(CHAT.ouvert){
+    const c = cloudCfg();
+    if(!c || !c.actif){
+      pan = `<div class="chat-pan"><div class="chat-tete"><span class="t">💬 Chat en direct</span><button onclick="chatFermer()">✕</button></div>
+        <div style="padding:16px;font-size:13px;line-height:1.6">
+          Le chat en direct nécessite la <b>sauvegarde cloud</b> : les messages circulent par votre base Firebase, sans aucun abonnement.<br><br>
+          ${moi.role === "g"
+            ? "Activez-la dans <b>Paramètres → carte ☁️</b> (URL, clé, e-mail, mot de passe), puis rouvrez le chat."
+            : "Demandez au gérant d'activer la sauvegarde cloud sur cet appareil (Paramètres → carte ☁️) pour discuter en direct."}
+        </div></div>`;
+    } else if(moi.role === "g" && !CHAT.conv){
+      const lignes = (DB.chauffeurs || []).map(ch => {
+        const conv = "ch:" + ch.id;
+        const msgs = chatMsgsConv(conv);
+        const der = msgs[msgs.length - 1];
+        const lu = chatLu();
+        const nonLus = msgs.filter(m => m.de !== "g" && m.ts > ((lu[conv]) || 0)).length;
+        return `<div class="chat-ligne" onclick="chatOuvrirConv('${ch.id}')">
+          <div class="ava">👨‍✈️</div>
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;align-items:center;gap:6px"><b style="font-size:13px">${esc(ch.nom)}</b>${nonLus ? `<b style="background:#dc2626;color:#fff;border-radius:9px;font-size:10.5px;padding:1px 6px">${nonLus}</b>` : ""}</div>
+            <small style="color:#64748b;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${der ? esc((der.de === "g" ? "Vous : " : "") + der.texte) : "Aucun message, écrivez à " + esc(ch.nom.split(" ")[0])}</small>
+          </div>
+        </div>`;
+      }).join("") || `<div style="padding:16px;font-size:13px;color:#64748b">Aucun chauffeur enregistré.</div>`;
+      pan = `<div class="chat-pan"><div class="chat-tete"><span class="t">💬 Discussions avec les chauffeurs</span><button onclick="chatFermer()">✕</button></div>
+        <div class="liste">${lignes}</div></div>`;
+    } else {
+      const conv = convActive;
+      const msgs = chatMsgsConv(conv).slice(-200);
+      const chId = conv.slice(3);
+      const ch = (DB.chauffeurs || []).find(x => x.id === chId);
+      const titre = moi.role === "g" ? "👨‍✈️ " + ((ch && ch.nom) || "Chauffeur") : "👔 Le gérant";
+      const bulles = msgs.map(m => `<div class="bule ${m.de === moi.id ? "moi" : "autre"}">${esc(m.texte)}<small>${m.de === moi.id ? "Vous" : esc(m.nom || "")} · ${chatHeure(m.ts)}</small></div>`).join("")
+        || `<div style="text-align:center;color:#94a3b8;font-size:12.5px;margin:auto">Aucun message. Écrivez le premier ci-dessous 👇</div>`;
+      pan = `<div class="chat-pan"><div class="chat-tete">
+          ${moi.role === "g" ? `<button onclick="CHAT.conv=null;chatRendu()">←</button>` : ""}
+          <span class="t">${esc(titre)}</span>
+          <button onclick="chatFermer()">✕</button>
+        </div>
+        <div id="chat-msgs" class="chat-msgs">${bulles}</div>
+        <div class="chat-env">
+          <input id="chat-txt" maxlength="2000" placeholder="Écrivez votre message..." onkeydown="if(event.key==='Enter'){event.preventDefault();chatEnvoyer();}">
+          <button onclick="chatEnvoyer()" title="Envoyer">➤</button>
+        </div></div>`;
+    }
+  }
+  h.innerHTML = `<button id="chat-btn" onclick="chatOuvrir()" title="Chat en direct">${CHAT.ouvert ? "💬" : "💬"}${n ? `<b>${n}</b>` : ""}</button>${pan}`;
+  const z = $("#chat-msgs"); if(z){ try{ z.scrollTop = z.scrollHeight; }catch(e){} }
+}
+
+function chatOuvrir(){ CHAT.ouvert = true; chatRendu(); chatCharge().then(() => { chatRendu(); }); chatBoucle(); }
+function chatFermer(){ CHAT.ouvert = false; CHAT.conv = null; chatRendu(); chatBoucle(); }
+function chatOuvrirConv(id){ CHAT.conv = "ch:" + id; chatRendu(); chatCharge().then(() => { chatRendu(); }); }
+
+async function chatCharge(){
+  const moi = chatMoi(); if(!moi) return false;
+  const c = cloudCfg(); if(!c || !c.actif) return false;
+  if(typeof navigator !== "undefined" && navigator.onLine === false) return false;
+  try{
+    const tk = await cloudToken(false);
+    const url = c.dbUrl.replace(/\/+$/, "") + "/gestionpro/chat.json?auth=" + encodeURIComponent(tk);
+    const r = await fetch(url);
+    if(!r.ok) return false;
+    const d = await r.json();
+    CHAT.msgs = (d && typeof d === "object") ? d : {};
+    return true;
+  }catch(e){ return false; }
+}
+
+async function chatEnvoyer(){
+  const moi = chatMoi(); if(!moi) return;
+  const conv = CHAT.conv || (moi.role === "ch" ? "ch:" + moi.id : null);
+  if(!conv) return;
+  const inp = $("#chat-txt");
+  const texte = ((inp && inp.value) || "").trim();
+  if(!texte) return;
+  const c = cloudCfg();
+  if(!c || !c.actif){ alert("Le chat nécessite la sauvegarde cloud : activez-la d'abord (Paramètres → carte ☁️)."); return; }
+  if(typeof navigator !== "undefined" && navigator.onLine === false){ alert("Vous êtes hors ligne : le message sera envoyable au retour de la connexion Internet."); return; }
+  const id = "m" + Date.now() + "-" + Math.floor(Math.random() * 10000);
+  const m = { conv: conv, de: moi.id, nom: (moi.role === "g" ? "Gérant" : moi.nom), texte: texte.slice(0, 2000), ts: Date.now() };
+  try{
+    const tk = await cloudToken(false);
+    const url = c.dbUrl.replace(/\/+$/, "") + "/gestionpro/chat/" + id + ".json?auth=" + encodeURIComponent(tk);
+    const r = await fetch(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(m) });
+    if(!r.ok) throw new Error("envoi impossible (code " + r.status + ")");
+  }catch(e){ alert("⚠ Message non envoyé : " + (e.message || e) + ". Vérifiez la connexion puis réessayez."); return; }
+  CHAT.msgs[id] = m;
+  if(inp) inp.value = "";
+  chatRendu();
+}
+
+function chatBoucle(){
+  if(CHAT_TMR) clearTimeout(CHAT_TMR);
+  const delai = CHAT.ouvert ? 4000 : 15000;
+  CHAT_TMR = setTimeout(async () => {
+    try{
+      const moi = chatMoi();
+      const c = (typeof cloudCfg === "function" && cloudCfg()) || null;
+      if(moi && c && c.actif && !(typeof navigator !== "undefined" && navigator.onLine === false)){
+        const ok = await chatCharge();
+        if(ok){ if(CHAT.ouvert) chatRendu(); else chatRendu(); }
+      }
+    }catch(e){}
+    chatBoucle();
+  }, delai);
+}
+chatBoucle();
+
+/* le bouton 💬 suit chaque affichage, sans toucher aux vues existantes */
+const _renderAvantChat = render;
+render = function(){ _renderAvantChat(); try{ chatRendu(); }catch(e){} };
+
 /* =================== 🔎 Recherche web Google =================== */
 const RECH_RAPIDES=[
   ["🚚","Transit camion France Espagne","transit camion France Espagne péage"],
